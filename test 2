@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>THESIS STUDIO｜論文進度與資料整理工作台</title>
+  <!-- 載入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 React 18 與 Babel (讓瀏覽器可直接執行 JSX，無須本機編譯) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- 載入 Lucide 圖示庫 -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
+    body {
+      font-family: 'Plus Jakarta Sans', 'Noto Sans TC', sans-serif;
+      background-color: #F7F3EF;
+      color: #171717;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-[#F7F3EF] text-[#171717] selection:bg-[#FFE59A] selection:text-[#171717]">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // 簡易 Lucide Icon 封裝元件
+    function Icon({ name, className = 'w-4 h-4' }) {
+      const ref = useRef(null);
+      useEffect(() => {
+        if (!ref.current || !window.lucide) return;
+        ref.current.innerHTML = '';
+        const i = document.createElement('i');
+        i.setAttribute('data-lucide', name);
+        i.className = className;
+        ref.current.appendChild(i);
+        window.lucide.createIcons({ root: ref.current });
+      }, [name, className]);
+      return <span ref={ref} className="inline-flex items-center justify-center shrink-0" />;
+    }
+
+    // 建立乾淨空白的研究初始結構
+    function createEmptyWorkspace() {
+      return {
+        inquiry: {
+          title: '',
+          researchQuestions: ['1. '],
+          problematique: '',
+          keywords: []
+        },
+        literature: [],
+        notes: [],
+        outline: [],
+        timeline: [
+          {
+            id: `ms-${Date.now()}`,
+            phase: '階段一：問題意識收斂與核心文獻探索',
+            dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+            progress: 0,
+            tasks: [{ id: `t-${Date.now()}`, text: '與 Gemini 對話釐清研究問題與初始書目清單', done: false }]
+          }
+        ]
+      };
+    }
+
+    const INITIAL_MESSAGES = [
+      {
+        id: 'msg-welcome',
+        role: 'assistant',
+        content:
+          '歡迎來到你的專屬 **THESIS STUDIO** 👀✨\n\n現在是完全空白的專屬研究工作台，所有資料與對話都會**永久保存在你的瀏覽器中**：\n\n1. **第一步**：請先點擊右上角的「**🔑 設定 API Key**」，填入你的 Gemini API Key。\n2. **📚 文獻探索與篩選**：切換到「**文獻探索篩選**」模式，跟我聊聊你的研究主題，我會產出可一鍵納入清單的**候選文獻確認卡片**，並自動幫你整理 APA 7 引用格式！',
+        timestamp: '剛剛',
+        candidates: []
+      }
+    ];
+
+    const STORAGE_KEY = 'thesis_studio_gh_data_v2';
+    const CHAT_STORAGE_KEY = 'thesis_studio_gh_chat_v2';
+    const API_KEY_STORAGE = 'thesis_studio_gemini_api_key';
+
+    // APA 7 引用格式自動生成器
+    function formatApaInText(lit) {
+      const rawAuthor = (lit.author || '未知作者').trim();
+      const year = (lit.year || 'n.d.').trim();
+      // 處理英文姓氏或中文全名
+      const isChinese = /[\u4e00-\u9fa5]/.test(rawAuthor);
+      if (isChinese) {
+        return `（${rawAuthor}，${year}）`;
+      }
+      const parts = rawAuthor.split(/&|and/i).map((s) => s.trim()).filter(Boolean);
+      const extractSurname = (name) => {
+        if (name.includes(',')) return name.split(',')[0].trim();
+        const words = name.split(/\s+/);
+        return words[words.length - 1];
+      };
+      if (parts.length === 1) {
+        return `(${extractSurname(parts[0])}, ${year})`;
+      } else if (parts.length === 2) {
+        return `(${extractSurname(parts[0])} & ${extractSurname(parts[1])}, ${year})`;
+      } else {
+        return `(${extractSurname(parts[0])} et al., ${year})`;
+      }
+    }
+
+    function formatApaReference(lit) {
+      const author = (lit.author || '未知作者').trim();
+      const year = (lit.year || 'n.d.').trim();
+      const title = (lit.title || '未命名文獻').trim();
+      const isChinese = /[\u4e00-\u9fa5]/.test(author + title);
+      if (isChinese) {
+        return `${author}（${year}）。《${title}》。`;
+      }
+      return `${author} (${year}). ${title}.`;
+    }
+
+    // 有機大眼睛吉祥物元件
+    function StudyBuddyMascot({ variant = 'cloud', className = 'w-14 h-14' }) {
+      if (variant === 'logo') {
+        return (
+          <svg viewBox="0 0 64 40" className={className} fill="none">
+            <path
+              d="M18 4C9.5 4 4 11 4 20C4 29 9.5 36 18 36C23.5 36 27.5 33 32 29.5C36.5 33 40.5 36 46 36C54.5 36 60 29 60 20C60 11 54.5 4 46 4C40.5 4 36.5 7 32 10.5C27.5 7 23.5 4 18 4Z"
+              fill="#171717"
+            />
+            <ellipse cx="22" cy="19" rx="2.6" ry="4.2" fill="#FFFFFF" />
+            <ellipse cx="42" cy="19" rx="2.6" ry="4.2" fill="#FFFFFF" />
+          </svg>
+        );
+      }
+      if (variant === 'yellow-sun') {
+        return (
+          <svg viewBox="0 0 100 100" className={className} fill="none">
+            <path
+              d="M50 6L57 16L68 11L71 23L83 22L81 34L92 38L86 49L95 57L85 65L90 76L78 80L79 92L67 91L63 100L52 93L44 100L37 90L25 93L23 81L11 79L14 67L4 60L11 50L5 39L16 33L15 21L27 20L31 9L42 14L50 6Z"
+              fill="#FFE59A"
+            />
+            <circle cx="44" cy="48" r="2.6" fill="#171717" />
+            <circle cx="56" cy="48" r="2.6" fill="#171717" />
+            <path d="M47 54C48.5 56.5 51.5 56.5 53 54" stroke="#171717" strokeWidth="2.2" strokeLinecap="round" />
+          </svg>
+        );
+      }
+      if (variant === 'pink-blob') {
+        return (
+          <svg viewBox="0 0 100 100" className={className} fill="none">
+            <path d="M28 18C42 8 68 12 79 27C90 42 88 70 72 82C56 94 28 90 17 74C6 58 14 28 28 18Z" fill="#FFB5C1" />
+            <ellipse cx="45" cy="48" rx="2.5" ry="3.8" fill="#171717" />
+            <ellipse cx="56" cy="48" rx="2.5" ry="3.8" fill="#171717" />
+          </svg>
+        );
+      }
+      if (variant === 'mint-blob') {
+        return (
+          <svg viewBox="0 0 100 100" className={className} fill="none">
+            <path d="M20 35C18 18 38 10 55 15C72 20 88 32 85 52C82 72 64 87 43 85C22 83 22 52 20 35Z" fill="#B7E1D1" />
+            <circle cx="46" cy="52" r="2.5" fill="#171717" />
+            <circle cx="57" cy="52" r="2.5" fill="#171717" />
+          </svg>
+        );
+      }
+      return (
+        <svg viewBox="0 0 120 110" className={className} fill="none">
+          <path d="M42 48C56 36 86 38 98 54C110 70 102 96 80 102C58 108 32 94 28 76C24 58 28 60 42 48Z" fill="#FFE59A" />
+          <path d="M22 26C34 10 64 10 78 24C92 38 88 64 70 74C52 84 24 78 16 60C8 42 10 42 22 26Z" fill="#FFFFFF" stroke="#EFEAE2" strokeWidth="2" />
+          <ellipse cx="44" cy="44" rx="3" ry="5" fill="#171717" />
+          <ellipse cx="56" cy="43" rx="3" ry="5" fill="#171717" />
+        </svg>
+      );
+    }
+
+    function parseLiteratureFromResponse(rawText) {
+      const regex = /```json-literature\s*([\s\S]*?)\s*```/i;
+      const match = rawText.match(regex);
+      if (!match) return { cleanText: rawText.trim(), candidates: [] };
+      const cleanText = rawText.replace(regex, '').trim();
+      try {
+        const parsed = JSON.parse(match[1]);
+        const list = Array.isArray(parsed) ? parsed : parsed.candidates || [];
+        const normalized = list
+          .filter((item) => item && (item.title || item.author))
+          .map((item, index) => ({
+            tempId: `cand-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+            title: String(item.title || '未命名文獻').trim(),
+            author: String(item.author || '未知作者').trim(),
+            year: String(item.year || '').trim(),
+            category: String(item.category || '核心理論').trim(),
+            priority: ['核心必讀', '延伸補充', '方法論參考'].includes(item.priority) ? item.priority : '核心必讀',
+            reason: String(item.reason || item.summary || '').trim(),
+            summary: String(item.summary || item.reason || '').trim(),
+            decision: 'pending'
+          }));
+        return { cleanText, candidates: normalized };
+      } catch {
+        return { cleanText, candidates: [] };
+      }
+    }
+
+    function FormattedMessage({ content }) {
+      const lines = content.split('\n');
+      const elements = [];
+      let listItems = [];
+
+      const formatInline = (text) => {
+        const parts = text.split(/(\*\*.*?\*\*|`.*?`)/g);
+        return parts.map((part, idx) => {
+          if (part.startsWith('**') && part.endsWith('**')) {
+            return <strong key={idx} className="font-bold text-[#171717]">{part.slice(2, -2)}</strong>;
+          }
+          if (part.startsWith('`') && part.endsWith('`')) {
+            return <code key={idx} className="px-2 py-0.5 mx-0.5 rounded-full bg-[#FFE59A]/60 text-[#171717] text-xs font-mono font-medium">{part.slice(1, -1)}</code>;
+          }
+          return part;
+        });
+      };
+
+      const flushList = (keyPrefix) => {
+        if (listItems.length > 0) {
+          elements.push(
+            <ul key={`ul-${keyPrefix}`} className="list-disc pl-5 my-2 space-y-1.5 text-[#2B2B2B]">
+              {listItems.map((item, i) => <li key={i} className="leading-relaxed">{formatInline(item)}</li>)}
+            </ul>
+          );
+          listItems = [];
+        }
+      };
+
+      lines.forEach((line, index) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('### ')) {
+          flushList(index);
+          elements.push(<h4 key={index} className="font-bold text-[#171717] text-sm mt-3 mb-1">{formatInline(trimmed.slice(4))}</h4>);
+        } else if (trimmed.startsWith('## ')) {
+          flushList(index);
+          elements.push(<h3 key={index} className="font-bold text-[#171717] text-base mt-3.5 mb-1.5 border-b border-[#EFEAE2] pb-1">{formatInline(trimmed.slice(3))}</h3>);
+        } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          listItems.push(trimmed.slice(2));
+        } else if (/^\d+\.\s/.test(trimmed)) {
+          listItems.push(trimmed.replace(/^\d+\.\s/, ''));
+        } else if (trimmed === '') {
+          flushList(index);
+          elements.push(<div key={index} className="h-2" />);
+        } else {
+          flushList(index);
+          elements.push(<p key={index} className="leading-relaxed my-1 text-[#2B2B2B]">{formatInline(line)}</p>);
+        }
+      });
+      flushList('end');
+      return <div className="text-sm space-y-0.5">{elements}</div>;
+    }
+
+    function App() {
+      const [apiKey, setApiKey] = useState(() => localStorage.getItem(API_KEY_STORAGE) || '');
+      const [showKeyModal, setShowKeyModal] = useState(false);
+      const [keyDraft, setKeyDraft] = useState(() => localStorage.getItem(API_KEY_STORAGE) || '');
+
+      const [data, setData] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          return saved ? JSON.parse(saved) : createEmptyWorkspace();
+        } catch {
+          return createEmptyWorkspace();
+        }
+      });
+
+      const [messages, setMessages] = useState(() => {
+        try {
+          const saved = localStorage.getItem(CHAT_STORAGE_KEY);
+          return saved ? JSON.parse(saved) : INITIAL_MESSAGES;
+        } catch {
+          return INITIAL_MESSAGES;
+        }
+      });
+
+      useEffect(() => {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+      }, [data]);
+
+      useEffect(() => {
+        try { localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages)); } catch {}
+      }, [messages]);
+
+      const [activeTab, setActiveTab] = useState('overview');
+      const [isAiOpen, setIsAiOpen] = useState(true);
+      const [toast, setToast] = useState(null);
+      const [confirmReset, setConfirmReset] = useState(false);
+      const fileInputRef = useRef(null);
+      const outlineTextareaRefs = useRef({});
+
+      const showToast = (msg) => {
+        setToast(msg);
+        setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
+      };
+
+      // 一鍵清空所有現有資料與對話紀錄
+      const handleResetAllData = () => {
+        const fresh = createEmptyWorkspace();
+        setData(fresh);
+        setMessages([
+          {
+            id: `msg-${Date.now()}`,
+            role: 'assistant',
+            content: '已為你清空所有資料與對話紀錄 ✨ 現在這是一個全新的空白論文工作台，隨時告訴我你想從哪裡開始！',
+            timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+            candidates: []
+          }
+        ]);
+        setSelectedNoteId('');
+        setConfirmReset(false);
+        showToast('已清空所有資料與對話紀錄！');
+      };
+
+      const handleSaveApiKey = (e) => {
+        e.preventDefault();
+        const trimmed = keyDraft.trim();
+        setApiKey(trimmed);
+        localStorage.setItem(API_KEY_STORAGE, trimmed);
+        setShowKeyModal(false);
+        showToast(trimmed ? '已儲存 Gemini API Key！現在可以開始對話了' : '已清除 API Key');
+      };
+
+      // AI 對話狀態
+      const [chatMode, setChatMode] = useState('literature');
+      const [chatInput, setChatInput] = useState('');
+      const [includeContext, setIncludeContext] = useState(true);
+      const [isGenerating, setIsGenerating] = useState(false);
+      const chatEndRef = useRef(null);
+
+      useEffect(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, [messages, isGenerating]);
+
+      const getCurrentTabContext = () => {
+        return (
+          `【目前論文暫定題目】：${data.inquiry.title || '尚未設定'}\n` +
+          `【核心問題意識】：${data.inquiry.problematique || '尚未填寫'}\n` +
+          `【核心研究問題】：\n${data.inquiry.researchQuestions.join('\n')}\n` +
+          `【已收錄文獻清單（共 ${data.literature.length} 篇）】：${
+            data.literature.map((l) => `${l.author} (${l.year})《${l.title}》`).join('；') || '尚無'
+          }\n`
+        );
+      };
+
+      const callGemini = async (userPrompt, contextSnapshot, activeMode) => {
+        if (!apiKey) {
+          setShowKeyModal(true);
+          throw new Error('NO_API_KEY');
+        }
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+        const litRule =
+          activeMode === 'literature'
+            ? `\n\n【文獻探索與篩選模式規則】
+只能推薦真實存在、學術界公認的經典原典或真實期刊論文，切勿捏造虛假書目。
+只要回覆中包含建議閱讀或整理出來的具體文獻，請務必在回覆最末尾附上 \`\`\`json-literature 區塊（欄位：title, author, year, category, priority ("核心必讀"|"延伸補充"|"方法論參考"), reason, summary）。`
+            : '';
+
+        const systemInstructionText =
+          `你是一位資深、溫潤知性的「學術研究陪跑助手」，使用繁體中文（台灣學術用語）協助研究者梳理論文架構、釐清問題意識、對話文獻理論與規劃寫作進度。絕對不虛構不存在的文獻。` +
+          litRule;
+
+        const recentHistory = messages.slice(-8).map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }]
+        }));
+
+        const finalUserText = contextSnapshot
+          ? `以下是使用者目前論文工作台的脈絡：\n---\n${contextSnapshot}\n---\n\n使用者提問：\n${userPrompt}`
+          : userPrompt;
+
+        const response = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [...recentHistory, { role: 'user', parts: [{ text: finalUserText }] }],
+            systemInstruction: { parts: [{ text: systemInstructionText }] }
+          })
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const result = await response.json();
+        return result?.candidates?.[0]?.content?.parts?.[0]?.text || '（未收到回覆內容）';
+      };
+
+      const handleSendMessage = async (customPrompt = null, overrideMode = null) => {
+        const promptToSend = (customPrompt !== null ? customPrompt : chatInput).trim();
+        if (!promptToSend || isGenerating) return;
+        const targetMode = overrideMode || chatMode;
+        if (overrideMode) setChatMode(overrideMode);
+        if (!isAiOpen) setIsAiOpen(true);
+
+        const nowStr = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+        setMessages((prev) => [...prev, { id: `msg-${Date.now()}`, role: 'user', content: promptToSend, timestamp: nowStr }]);
+        if (customPrompt === null) setChatInput('');
+        setIsGenerating(true);
+
+        try {
+          const rawReply = await callGemini(promptToSend, includeContext ? getCurrentTabContext() : null, targetMode);
+          const { cleanText, candidates } = parseLiteratureFromResponse(rawReply);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `msg-${Date.now() + 1}`,
+              role: 'assistant',
+              content: cleanText || rawReply,
+              candidates,
+              timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })
+            }
+          ]);
+        } catch (err) {
+          const errMsg =
+            err.message === 'NO_API_KEY'
+              ? '請先在上方視窗輸入你的 **Gemini API Key**，儲存後即可開始與我對話！'
+              : '連線至 Gemini 時發生錯誤，請確認 API Key 是否正確或稍後再試。';
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `msg-${Date.now() + 1}`,
+              role: 'assistant',
+              content: errMsg,
+              candidates: [],
+              timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })
+            }
+          ]);
+        } finally {
+          setIsGenerating(false);
+        }
+      };
+
+      const handleConfirmCandidate = (msgId, cand) => {
+        const newLit = {
+          id: `lit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: cand.title,
+          author: cand.author,
+          year: cand.year || '2024',
+          category: cand.category || '核心理論',
+          priority: cand.priority || '核心必讀',
+          source: 'AI 對話確認納入',
+          status: '待閱讀',
+          rating: 5,
+          summary: cand.summary || cand.reason,
+          inclusionReason: cand.reason
+        };
+        setData((prev) => ({
+          ...prev,
+          literature: prev.literature.some((l) => l.title === newLit.title) ? prev.literature : [newLit, ...prev.literature]
+        }));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, candidates: m.candidates.map((c) => (c.tempId === cand.tempId ? { ...c, decision: 'accepted' } : c)) }
+              : m
+          )
+        );
+        showToast(`已納入閱讀清單：《${cand.title}》`);
+      };
+
+      // 匯出與匯入 JSON 備份
+      const handleExportJson = () => {
+        const blob = new Blob([JSON.stringify({ data, messages, exportedAt: new Date().toISOString() }, null, 2)], {
+          type: 'application/json'
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `論文工作台存檔_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('已下載完整存檔 (.json)');
+      };
+
+      const handleImportJson = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.target.result);
+            if (parsed.data) setData(parsed.data);
+            if (parsed.messages) setMessages(parsed.messages);
+            showToast('已成功還原存檔資料！');
+          } catch {
+            showToast('讀取存檔失敗');
+          }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      };
+
+      // 在回顧大綱段落游標處一鍵插入 APA 括號引用
+      const handleInsertApaCitation = (secId, lit) => {
+        const citation = formatApaInText(lit);
+        const textarea = outlineTextareaRefs.current[secId];
+        setData((prev) => ({
+          ...prev,
+          outline: prev.outline.map((sec) => {
+            if (sec.id !== secId) return sec;
+            const text = sec.thesis || '';
+            let updatedText = text + citation;
+            if (textarea && typeof textarea.selectionStart === 'number') {
+              const start = textarea.selectionStart;
+              const end = textarea.selectionEnd;
+              updatedText = text.slice(0, start) + citation + text.slice(end);
+              setTimeout(() => {
+                textarea.focus();
+                textarea.setSelectionRange(start + citation.length, start + citation.length);
+              }, 0);
+            }
+            const nextLinked = sec.linkedLitIds.includes(lit.id)
+              ? sec.linkedLitIds
+              : [...sec.linkedLitIds, lit.id];
+            return { ...sec, thesis: updatedText, linkedLitIds: nextLinked };
+          })
+        }));
+        showToast(`已插入引用 ${citation}`);
+      };
+
+      const [selectedNoteId, setSelectedNoteId] = useState(() => data.notes[0]?.id || '');
+      const currentNote = data.notes.find((n) => n.id === selectedNoteId) || data.notes[0] || null;
+      const [newLitTitle, setNewLitTitle] = useState('');
+      const [newLitAuthor, setNewLitAuthor] = useState('');
+      const [newLitYear, setNewLitYear] = useState('');
+      const [newTaskInputs, setNewTaskInputs] = useState({});
+
+      const overallProgress =
+        data.timeline.length > 0
+          ? Math.round(data.timeline.reduce((acc, m) => acc + Number(m.progress || 0), 0) / data.timeline.length)
+          : 0;
+
+      // 依作者字母排序的 APA 7 參考文獻總表
+      const sortedApaReferences = [...data.literature]
+        .sort((a, b) => (a.author || '').localeCompare(b.author || '', 'zh-Hant'))
+        .map((lit) => ({ id: lit.id, text: formatApaReference(lit) }));
+
+      const navTabs = [
+        { id: 'overview', label: '研究總覽', dot: 'bg-[#171717]' },
+        { id: 'inquiry', label: '問題意識', dot: 'bg-[#FFE59A]' },
+        { id: 'literature', label: '文獻清單', badge: data.literature.length, dot: 'bg-[#FFB5C1]' },
+        { id: 'notes', label: '文獻筆記', badge: data.notes.length, dot: 'bg-[#B7E1D1]' },
+        { id: 'outline', label: '回顧大綱', badge: data.outline.length, dot: 'bg-[#A9D3FF]' },
+        { id: 'timeline', label: '時程規劃', dot: 'bg-[#FFE59A]' }
+      ];
+
+      return (
+        <div className="min-h-screen h-screen flex flex-col bg-[#F7F3EF] overflow-hidden">
+          {toast && (
+            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-[#171717] text-white px-4 py-2 rounded-full shadow-xl text-xs font-bold">
+              ✓ {toast}
+            </div>
+          )}
+
+          {/* API Key 設定彈窗 */}
+          {showKeyModal && (
+            <div className="fixed inset-0 z-50 bg-[#171717]/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+              <form onSubmit={handleSaveApiKey} className="w-full max-w-md bg-[#FFFFFF] rounded-3xl p-6 shadow-2xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-extrabold text-[#171717]">🔑 設定你的 Gemini API Key</h3>
+                  <button type="button" onClick={() => setShowKeyModal(false)} className="text-xs font-bold text-[#757575] px-2 py-1">關閉</button>
+                </div>
+                <p className="text-xs text-[#555555] leading-relaxed">
+                  你的 API Key 僅儲存在你自己的瀏覽器本機（<code className="bg-[#F7F3EF] px-1.5 py-0.5 rounded">localStorage</code>），絕不會上傳至任何伺服器。可至 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="underline font-bold text-[#171717]">Google AI Studio</a> 免費取得一組金鑰。
+                </p>
+                <input
+                  type="password"
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                  placeholder="貼上 AIzaSy 開頭的 Gemini API Key..."
+                  className="w-full text-sm bg-[#F7F3EF] rounded-2xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-[#171717]"
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowKeyModal(false)} className="px-4 py-2 rounded-full text-xs font-bold text-[#666666]">取消</button>
+                  <button type="submit" className="px-5 py-2 rounded-full text-xs font-bold bg-[#171717] text-white">儲存設定</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* 頂部浮動膠囊導覽列 */}
+          <header className="px-3 sm:px-5 pt-3 pb-2 shrink-0">
+            <div className="bg-[#FFFFFF] rounded-full px-4 sm:px-6 h-14 flex items-center justify-between shadow-xs border border-[#EFEAE2]">
+              <div className="flex items-center gap-3">
+                <button onClick={() => setActiveTab('overview')} className="flex items-center gap-2.5">
+                  <StudyBuddyMascot variant="logo" className="w-9 h-6" />
+                  <span className="font-extrabold text-sm sm:text-base tracking-tight">THESIS STUDIO</span>
+                </button>
+                <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[#B7E1D1]/50">
+                  <span className="w-2 h-2 rounded-full bg-[#171717]" />
+                  <span>本機自動保存中</span>
+                </span>
+              </div>
+
+              <nav className="hidden xl:flex items-center gap-1">
+                {navTabs.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setActiveTab(t.id)}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
+                      activeTab === t.id ? 'bg-[#171717] text-white' : 'text-[#555555] hover:bg-[#F7F3EF]'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${activeTab === t.id ? 'bg-[#FFE59A]' : t.dot}`} />
+                    <span>{t.label}</span>
+                    {typeof t.badge === 'number' && (
+                      <span className={`px-1.5 rounded-full text-[10px] ${activeTab === t.id ? 'bg-[#FFE59A] text-[#171717]' : 'bg-[#F0ECE6]'}`}>
+                        {t.badge}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </nav>
+
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <input ref={fileInputRef} type="file" accept=".json" onChange={handleImportJson} className="hidden" />
+
+                {/* 一鍵清空現有資料與對話 */}
+                {confirmReset ? (
+                  <div className="flex items-center gap-1 bg-[#FFB5C1]/40 border border-[#FFB5C1] px-2.5 py-1 rounded-full text-xs">
+                    <span className="font-extrabold text-[#171717]">清空全部？</span>
+                    <button
+                      onClick={handleResetAllData}
+                      className="px-2 py-0.5 rounded-full bg-[#171717] text-white font-bold"
+                    >
+                      確認
+                    </button>
+                    <button
+                      onClick={() => setConfirmReset(false)}
+                      className="px-1.5 py-0.5 text-[#555555] font-bold"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirmReset(true)}
+                    title="清空現有所有資料與對話紀錄，重新開始"
+                    className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#FFB5C1]/45 hover:bg-[#FFB5C1] text-[#171717] transition"
+                  >
+                    清空重置
+                  </button>
+                )}
+
+                <button
+                  onClick={() => { setKeyDraft(apiKey); setShowKeyModal(true); }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                    apiKey ? 'bg-[#F7F3EF] text-[#171717]' : 'bg-[#FFE59A] text-[#171717] animate-pulse'
+                  }`}
+                >
+                  {apiKey ? '🔑 已設 Key' : '🔑 設定 Key'}
+                </button>
+                <button onClick={() => fileInputRef.current?.click()} className="hidden sm:inline-block px-3 py-1.5 rounded-full text-xs font-bold bg-[#F7F3EF] hover:bg-[#EFEAE2]">
+                  匯入存檔
+                </button>
+                <button onClick={handleExportJson} className="hidden sm:inline-block px-3 py-1.5 rounded-full text-xs font-bold bg-[#B7E1D1]/70 hover:bg-[#B7E1D1]">
+                  備份存檔
+                </button>
+                <button
+                  onClick={() => setIsAiOpen(!isAiOpen)}
+                  className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#171717] text-white"
+                >
+                  {isAiOpen ? '收合助手' : '開啟助手'}
+                </button>
+              </div>
+            </div>
+
+            {/* 小螢幕分頁列 */}
+            <nav className="xl:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2">
+              {navTabs.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${
+                    activeTab === t.id ? 'bg-[#171717] text-white' : 'bg-[#FFFFFF] text-[#555555]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </nav>
+          </header>
+
+          {/* 主體雙欄工作區 */}
+          <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden px-3 sm:px-5 pb-4 gap-4">
+            <main className="flex-1 overflow-y-auto pr-0.5">
+              <div className="max-w-4xl mx-auto space-y-5 pb-10 pt-1">
+                {activeTab === 'overview' && (
+                  <div className="space-y-5">
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                      <div className="md:col-span-8 bg-[#FFFFFF] rounded-3xl p-6 sm:p-7 border border-[#EFEAE2] flex flex-col justify-between">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="space-y-2">
+                            <span className="inline-block px-3 py-1 rounded-full bg-[#F7F3EF] text-[11px] font-bold">
+                              ACADEMIC WORKSPACE · 獨立永久保存版
+                            </span>
+                            <h1 className="text-xl sm:text-2xl font-extrabold leading-snug">
+                              {data.inquiry.title || '尚未設定論文暫定題目'}
+                            </h1>
+                            <p className="text-xs sm:text-sm text-[#666666] line-clamp-2">
+                              {data.inquiry.problematique || '點擊下方「編輯問題意識」填寫你的論文題目與研究緣起，或直接與右側 Gemini 討論。'}
+                            </p>
+                          </div>
+                          <StudyBuddyMascot variant="cloud" className="w-20 h-20 shrink-0 hidden sm:block" />
+                        </div>
+                        <div className="flex flex-wrap gap-2.5 pt-5">
+                          <button onClick={() => setActiveTab('inquiry')} className="px-4 py-2 rounded-full bg-[#171717] text-white text-xs font-bold">
+                            編輯問題意識 →
+                          </button>
+                          <button
+                            onClick={() => handleSendMessage('請根據我目前的論文題目與問題意識，推薦 3 篇核心必讀文獻供我審閱確認！', 'literature')}
+                            className="px-4 py-2 rounded-full bg-[#FFB5C1] text-[#171717] text-xs font-bold"
+                          >
+                            ✨ 請 Gemini 推薦文獻
+                          </button>
+                        </div>
+                      </div>
+
+                      <div onClick={() => setActiveTab('timeline')} className="md:col-span-4 bg-[#FFE59A] rounded-3xl p-6 flex flex-col justify-between cursor-pointer">
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <span className="text-xs font-extrabold opacity-70">OVERALL PROGRESS</span>
+                            <div className="text-4xl font-extrabold mt-1">{overallProgress}%</div>
+                          </div>
+                          <StudyBuddyMascot variant="yellow-sun" className="w-14 h-14" />
+                        </div>
+                        <div className="space-y-2 pt-4">
+                          <div className="w-full h-2.5 bg-white/70 rounded-full overflow-hidden">
+                            <div className="h-full bg-[#171717] rounded-full" style={{ width: `${overallProgress}%` }} />
+                          </div>
+                          <div className="text-xs font-bold">已收錄 {data.literature.length} 篇文獻 · 點擊管理時程</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div onClick={() => setActiveTab('literature')} className="bg-white rounded-3xl p-5 border border-[#EFEAE2] cursor-pointer space-y-3">
+                        <div className="bg-[#B7E1D1]/45 rounded-2xl h-24 flex items-center justify-center">
+                          <StudyBuddyMascot variant="mint-blob" className="w-16 h-16" />
+                        </div>
+                        <div className="font-extrabold text-base">文獻清單 & APA 總表 ({data.literature.length})</div>
+                      </div>
+                      <div onClick={() => setActiveTab('notes')} className="bg-white rounded-3xl p-5 border border-[#EFEAE2] cursor-pointer space-y-3">
+                        <div className="bg-[#FFB5C1]/40 rounded-2xl h-24 flex items-center justify-center">
+                          <StudyBuddyMascot variant="pink-blob" className="w-16 h-16" />
+                        </div>
+                        <div className="font-extrabold text-base">文獻筆記 ({data.notes.length})</div>
+                      </div>
+                      <div onClick={() => setActiveTab('outline')} className="bg-white rounded-3xl p-5 border border-[#EFEAE2] cursor-pointer space-y-3">
+                        <div className="bg-[#A9D3FF]/45 rounded-2xl h-24 flex items-center justify-center">
+                          <div className="w-12 h-12 rounded-full bg-[#A9D3FF] flex items-center justify-center gap-1.5">
+                            <span className="w-1.5 h-2 rounded-full bg-[#171717]" />
+                            <span className="w-1.5 h-2 rounded-full bg-[#171717]" />
+                          </div>
+                        </div>
+                        <div className="font-extrabold text-base">回顧大綱 & APA 引用 ({data.outline.length})</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'inquiry' && (
+                  <div className="space-y-4">
+                    <div className="bg-[#FFE59A] rounded-3xl p-6">
+                      <h2 className="text-xl font-extrabold">問題意識與核心架構</h2>
+                      <p className="text-xs mt-1">所有修改會即時自動保存於瀏覽器。</p>
+                    </div>
+                    <div className="bg-white rounded-3xl p-6 border border-[#EFEAE2] space-y-3">
+                      <label className="block text-xs font-extrabold text-[#666666]">論文暫定題目</label>
+                      <input
+                        type="text"
+                        value={data.inquiry.title}
+                        onChange={(e) => setData((p) => ({ ...p, inquiry: { ...p.inquiry, title: e.target.value } }))}
+                        placeholder="輸入你的研究暫定題目..."
+                        className="w-full text-base font-extrabold bg-[#F7F3EF] rounded-2xl px-4 py-3"
+                      />
+                      <label className="block text-xs font-extrabold text-[#666666] pt-2">問題意識與研究緣起</label>
+                      <textarea
+                        rows={5}
+                        value={data.inquiry.problematique}
+                        onChange={(e) => setData((p) => ({ ...p, inquiry: { ...p.inquiry, problematique: e.target.value } }))}
+                        placeholder="描述你觀察到的研究現象、文獻缺口與研究動機..."
+                        className="w-full text-sm bg-[#F7F3EF] rounded-2xl p-4"
+                      />
+                      <div className="flex items-center justify-between pt-2">
+                        <label className="block text-xs font-extrabold text-[#666666]">核心研究問題</label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setData((p) => ({
+                              ...p,
+                              inquiry: {
+                                ...p.inquiry,
+                                researchQuestions: [...p.inquiry.researchQuestions, `${p.inquiry.researchQuestions.length + 1}. `]
+                              }
+                            }))
+                          }
+                          className="px-3 py-1 rounded-full bg-[#171717] text-white text-xs font-bold"
+                        >
+                          + 新增子問題
+                        </button>
+                      </div>
+                      {data.inquiry.researchQuestions.map((rq, idx) => (
+                        <div key={idx} className="flex gap-2 mb-2">
+                          <input
+                            type="text"
+                            value={rq}
+                            onChange={(e) => {
+                              const next = [...data.inquiry.researchQuestions];
+                              next[idx] = e.target.value;
+                              setData((p) => ({ ...p, inquiry: { ...p.inquiry, researchQuestions: next } }));
+                            }}
+                            placeholder={`輸入研究問題 ${idx + 1}...`}
+                            className="flex-1 text-sm bg-[#F7F3EF] rounded-2xl px-4 py-2.5"
+                          />
+                          {data.inquiry.researchQuestions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setData((p) => ({
+                                  ...p,
+                                  inquiry: {
+                                    ...p.inquiry,
+                                    researchQuestions: p.inquiry.researchQuestions.filter((_, i) => i !== idx)
+                                  }
+                                }))
+                              }
+                              className="px-3 text-xs font-bold text-[#888888] hover:text-[#171717]"
+                            >
+                              刪除
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'literature' && (
+                  <div className="space-y-4">
+                    <div className="bg-[#B7E1D1] rounded-3xl p-6 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-xl font-extrabold">文獻清單與閱讀追蹤</h2>
+                        <p className="text-xs mt-1">支援透過右側 Gemini 對話確認納入，或下方快速新增。</p>
+                      </div>
+                    </div>
+
+                    {/* 新增文獻表單 */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newLitTitle.trim()) return;
+                        setData((p) => ({
+                          ...p,
+                          literature: [
+                            {
+                              id: `lit-${Date.now()}`,
+                              title: newLitTitle.trim(),
+                              author: newLitAuthor.trim() || '未知作者',
+                              year: newLitYear.trim() || new Date().getFullYear().toString(),
+                              category: '核心理論',
+                              priority: '核心必讀',
+                              source: '手動新增',
+                              status: '待閱讀',
+                              rating: 4,
+                              summary: '',
+                              inclusionReason: ''
+                            },
+                            ...p.literature
+                          ]
+                        }));
+                        setNewLitTitle('');
+                        setNewLitAuthor('');
+                        setNewLitYear('');
+                        showToast('已新增文獻並更新 APA 總整理');
+                      }}
+                      className="bg-white rounded-3xl p-4 border border-[#EFEAE2] flex flex-col sm:flex-row gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={newLitTitle}
+                        onChange={(e) => setNewLitTitle(e.target.value)}
+                        placeholder="輸入書名或論文篇名..."
+                        className="flex-1 text-xs bg-[#F7F3EF] rounded-full px-4 py-2.5"
+                      />
+                      <input
+                        type="text"
+                        value={newLitAuthor}
+                        onChange={(e) => setNewLitAuthor(e.target.value)}
+                        placeholder="作者 (如: Urry, J.)"
+                        className="sm:w-40 text-xs bg-[#F7F3EF] rounded-full px-4 py-2.5"
+                      />
+                      <input
+                        type="text"
+                        value={newLitYear}
+                        onChange={(e) => setNewLitYear(e.target.value)}
+                        placeholder="年份 (2024)"
+                        className="sm:w-28 text-xs bg-[#F7F3EF] rounded-full px-4 py-2.5"
+                      />
+                      <button type="submit" className="px-5 py-2.5 rounded-full bg-[#171717] text-white text-xs font-bold shrink-0">
+                        + 新增文獻
+                      </button>
+                    </form>
+
+                    {/* 已新增文獻的 APA 格式總整理欄位 */}
+                    <div className="bg-white rounded-3xl p-5 sm:p-6 border border-[#EFEAE2] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#FFE59A] text-[11px] font-extrabold">APA 7th</span>
+                          <h3 className="text-sm sm:text-base font-extrabold">已新增文獻的 APA 格式總整理（{sortedApaReferences.length} 筆）</h3>
+                        </div>
+                        {sortedApaReferences.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allText = sortedApaReferences.map((r) => r.text).join('\n');
+                              navigator.clipboard.writeText(allText);
+                              showToast('已複製全部 APA 參考文獻格式！');
+                            }}
+                            className="px-3.5 py-1.5 rounded-full bg-[#171717] text-white text-xs font-bold hover:opacity-90"
+                          >
+                            一鍵複製全部 APA
+                          </button>
+                        )}
+                      </div>
+
+                      {sortedApaReferences.length === 0 ? (
+                        <p className="text-xs text-[#757575] bg-[#F7F3EF] rounded-2xl p-4">
+                          尚未新增任何文獻。新增文獻或從右側 Gemini 確認納入後，這裡會自動依作者字母順序產生標準 APA 參考文獻總表。
+                        </p>
+                      ) : (
+                        <div className="bg-[#F7F3EF] rounded-2xl p-4 space-y-2">
+                          {sortedApaReferences.map((refItem) => (
+                            <div
+                              key={refItem.id}
+                              className="flex items-start justify-between gap-3 text-xs sm:text-sm bg-white px-3.5 py-2.5 rounded-xl border border-[#EFEAE2]"
+                            >
+                              <p className="leading-relaxed pl-4 -indent-4 text-[#171717] font-medium select-all">
+                                {refItem.text}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(refItem.text);
+                                  showToast('已複製單筆 APA 格式');
+                                }}
+                                className="px-2.5 py-1 rounded-full bg-[#F7F3EF] hover:bg-[#FFE59A] text-[11px] font-bold shrink-0"
+                              >
+                                複製
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 文獻明細卡片列表 */}
+                    <div className="space-y-3">
+                      {data.literature.map((lit) => (
+                        <div key={lit.id} className="bg-white rounded-3xl p-5 border border-[#EFEAE2] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#FFB5C1]">{lit.priority || '核心必讀'}</span>
+                              <span className="text-xs font-bold text-[#666666]">{lit.author} ({lit.year})</span>
+                              <span className="text-[11px] font-mono bg-[#F7F3EF] px-2 py-0.5 rounded-full text-[#555555]">
+                                文內引用：{formatApaInText(lit)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={lit.status}
+                                onChange={(e) =>
+                                  setData((p) => ({
+                                    ...p,
+                                    literature: p.literature.map((l) => (l.id === lit.id ? { ...l, status: e.target.value } : l))
+                                  }))
+                                }
+                                className="text-xs font-bold bg-[#F7F3EF] rounded-full px-3 py-1"
+                              >
+                                <option value="待閱讀">待閱讀</option>
+                                <option value="閱讀中">閱讀中</option>
+                                <option value="已精讀">已精讀</option>
+                                <option value="已納入大綱">已納入大綱</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setData((p) => ({ ...p, literature: p.literature.filter((l) => l.id !== lit.id) }))
+                                }
+                                className="text-xs font-bold text-[#888888] hover:text-[#171717] px-2"
+                              >
+                                刪除
+                              </button>
+                            </div>
+                          </div>
+                          <h3 className="text-base font-extrabold">{lit.title}</h3>
+                          {(lit.summary || lit.inclusionReason) && (
+                            <p className="text-xs text-[#555555] bg-[#F7F3EF] p-3 rounded-2xl">{lit.inclusionReason || lit.summary}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'notes' && (
+                  <div className="space-y-4">
+                    <div className="bg-[#FFB5C1] rounded-3xl p-6 flex items-center justify-between">
+                      <h2 className="text-xl font-extrabold">結構化文獻筆記卡片</h2>
+                      <button
+                        onClick={() => {
+                          const created = {
+                            id: `note-${Date.now()}`,
+                            litId: '',
+                            title: '新研究筆記卡片',
+                            coreArgument: '',
+                            quotes: '',
+                            criticalReflection: '',
+                            updatedAt: new Date().toISOString().slice(0, 10)
+                          };
+                          setData((p) => ({ ...p, notes: [created, ...p.notes] }));
+                          setSelectedNoteId(created.id);
+                        }}
+                        className="px-4 py-2 rounded-full bg-[#171717] text-white text-xs font-bold"
+                      >
+                        + 新增卡片
+                      </button>
+                    </div>
+                    {currentNote ? (
+                      <div className="bg-white rounded-3xl p-6 border border-[#EFEAE2] space-y-4">
+                        <input
+                          type="text"
+                          value={currentNote.title}
+                          onChange={(e) =>
+                            setData((p) => ({
+                              ...p,
+                              notes: p.notes.map((n) => (n.id === currentNote.id ? { ...n, title: e.target.value } : n))
+                            }))
+                          }
+                          className="w-full text-lg font-extrabold border-b pb-2"
+                        />
+                        <div>
+                          <label className="block text-xs font-extrabold mb-1">核心論點摘要</label>
+                          <textarea
+                            rows={3}
+                            value={currentNote.coreArgument}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                notes: p.notes.map((n) => (n.id === currentNote.id ? { ...n, coreArgument: e.target.value } : n))
+                              }))
+                            }
+                            className="w-full text-sm bg-[#F7F3EF] rounded-2xl p-3.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-extrabold mb-1">批判性思考與研究對話</label>
+                          <textarea
+                            rows={4}
+                            value={currentNote.criticalReflection}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                notes: p.notes.map((n) => (n.id === currentNote.id ? { ...n, criticalReflection: e.target.value } : n))
+                              }))
+                            }
+                            className="w-full text-sm bg-[#F7F3EF] rounded-2xl p-3.5"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-3xl p-8 border border-dashed border-[#D8D2C7] text-center text-xs text-[#666666]">
+                        尚無文獻筆記卡片，點擊右上角「+ 新增卡片」開始建立。
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'outline' && (
+                  <div className="space-y-4">
+                    <div className="bg-[#A9D3FF] rounded-3xl p-6 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-xl font-extrabold">文獻回顧大綱編排</h2>
+                        <p className="text-xs mt-1">書寫段落論述時，可直接點擊下方文獻膠囊按鈕，在游標處插入 APA 括號引用格式。</p>
+                      </div>
+                      <button
+                        onClick={() =>
+                          setData((p) => ({
+                            ...p,
+                            outline: [
+                              ...p.outline,
+                              { id: `sec-${Date.now()}`, level: 1, number: `2.${p.outline.length + 1}`, title: '新章節標題', thesis: '', linkedLitIds: [] }
+                            ]
+                          }))
+                        }
+                        className="px-4 py-2 rounded-full bg-[#171717] text-white text-xs font-bold shrink-0"
+                      >
+                        + 新增章節
+                      </button>
+                    </div>
+
+                    {data.outline.length === 0 && (
+                      <div className="bg-white rounded-3xl p-8 border border-dashed border-[#D8D2C7] text-center text-xs text-[#666666]">
+                        尚無大綱章節，點擊右上角「+ 新增章節」開始撰寫文獻回顧段落與插入 APA 引用。
+                      </div>
+                    )}
+
+                    {data.outline.map((sec) => (
+                      <div key={sec.id} className="bg-white rounded-3xl p-5 border border-[#EFEAE2] space-y-3">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={sec.number}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                outline: p.outline.map((s) => (s.id === sec.id ? { ...s, number: e.target.value } : s))
+                              }))
+                            }
+                            className="w-16 px-2.5 py-1 rounded-full bg-[#FFE59A] text-xs font-extrabold text-center"
+                          />
+                          <input
+                            type="text"
+                            value={sec.title}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                outline: p.outline.map((s) => (s.id === sec.id ? { ...s, title: e.target.value } : s))
+                              }))
+                            }
+                            className="flex-1 font-extrabold text-base"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setData((p) => ({ ...p, outline: p.outline.filter((s) => s.id !== sec.id) }))
+                            }
+                            className="text-xs font-bold text-[#888888] hover:text-[#171717] px-2"
+                          >
+                            刪除
+                          </button>
+                        </div>
+
+                        {/* APA 括號引用一鍵插入工具列 */}
+                        <div className="bg-[#F7F3EF] rounded-2xl p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-extrabold text-[#555555]">
+                              📌 點擊文獻按鈕，立即在下方書寫游標處插入 APA 括號引用：
+                            </span>
+                          </div>
+                          {data.literature.length === 0 ? (
+                            <p className="text-[11px] text-[#888888]">（請先至「文獻清單」或右側對話加入文獻，即可在此一鍵引用）</p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {data.literature.map((lit) => {
+                                const inText = formatApaInText(lit);
+                                return (
+                                  <button
+                                    key={lit.id}
+                                    type="button"
+                                    onClick={() => handleInsertApaCitation(sec.id, lit)}
+                                    title={`點擊插入 ${inText}（《${lit.title}》）`}
+                                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold bg-white border border-[#E5DFD6] hover:bg-[#FFE59A] hover:border-[#171717] text-[#171717] transition"
+                                  >
+                                    <span>+ {inText}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        <textarea
+                          ref={(el) => { outlineTextareaRefs.current[sec.id] = el; }}
+                          rows={4}
+                          value={sec.thesis}
+                          onChange={(e) =>
+                            setData((p) => ({
+                              ...p,
+                              outline: p.outline.map((s) => (s.id === sec.id ? { ...s, thesis: e.target.value } : s))
+                            }))
+                          }
+                          placeholder="在此撰寫此段落的論述主軸與文獻對話內容，隨時點擊上方文獻按鈕插入 (Author, Year)..."
+                          className="w-full text-xs sm:text-sm bg-[#F7F3EF] rounded-2xl p-3.5 leading-relaxed focus:bg-white focus:ring-2 focus:ring-[#171717] focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {activeTab === 'timeline' && (
+                  <div className="space-y-4">
+                    <div className="bg-[#FFE59A] rounded-3xl p-6 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-xl font-extrabold">論文時程與進度規劃</h2>
+                        <p className="text-xs mt-1">可自由新增階段里程碑、調整目標日期與進度，並新增待辦子任務。</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setData((p) => ({
+                            ...p,
+                            timeline: [
+                              ...p.timeline,
+                              {
+                                id: `ms-${Date.now()}`,
+                                phase: `階段 ${p.timeline.length + 1}：新研究里程碑`,
+                                dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                                progress: 0,
+                                tasks: [{ id: `t-${Date.now()}`, text: '新增第一項待辦任務', done: false }]
+                              }
+                            ]
+                          }))
+                        }
+                        className="px-4 py-2 rounded-full bg-[#171717] text-white text-xs font-bold shrink-0"
+                      >
+                        + 新增里程碑
+                      </button>
+                    </div>
+                    {data.timeline.map((ms) => (
+                      <div key={ms.id} className="bg-white rounded-3xl p-6 border border-[#EFEAE2] space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <input
+                            type="text"
+                            value={ms.phase}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                timeline: p.timeline.map((m) => (m.id === ms.id ? { ...m, phase: e.target.value } : m))
+                              }))
+                            }
+                            className="flex-1 font-extrabold text-base border-b border-transparent focus:border-[#171717] focus:outline-none"
+                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="date"
+                              value={ms.dueDate}
+                              onChange={(e) =>
+                                setData((p) => ({
+                                  ...p,
+                                  timeline: p.timeline.map((m) => (m.id === ms.id ? { ...m, dueDate: e.target.value } : m))
+                                }))
+                              }
+                              className="text-xs font-bold bg-[#F7F3EF] rounded-full px-3 py-1"
+                            />
+                            <span className="px-3 py-1 rounded-full bg-[#171717] text-white text-xs font-bold">{ms.progress}%</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1 h-2.5 bg-[#F7F3EF] rounded-full overflow-hidden">
+                            <div className="h-full bg-[#B7E1D1] rounded-full" style={{ width: `${ms.progress}%` }} />
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={ms.progress}
+                            onChange={(e) =>
+                              setData((p) => ({
+                                ...p,
+                                timeline: p.timeline.map((m) => (m.id === ms.id ? { ...m, progress: Number(e.target.value) } : m))
+                              }))
+                            }
+                            className="w-24 accent-[#171717]"
+                          />
+                        </div>
+
+                        {ms.tasks.map((t) => (
+                          <div key={t.id} className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-[#F7F3EF]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setData((p) => ({
+                                  ...p,
+                                  timeline: p.timeline.map((m) => {
+                                    if (m.id !== ms.id) return m;
+                                    const nextTasks = m.tasks.map((tk) => (tk.id === t.id ? { ...tk, done: !tk.done } : tk));
+                                    const prog = Math.round((nextTasks.filter((tk) => tk.done).length / nextTasks.length) * 100);
+                                    return { ...m, tasks: nextTasks, progress: prog };
+                                  })
+                                }))
+                              }
+                              className="flex items-center gap-3 text-left text-xs sm:text-sm font-medium flex-1"
+                            >
+                              <span>{t.done ? '✅' : '⬜'}</span>
+                              <span className={t.done ? 'line-through text-[#888888]' : ''}>{t.text}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setData((p) => ({
+                                  ...p,
+                                  timeline: p.timeline.map((m) =>
+                                    m.id === ms.id ? { ...m, tasks: m.tasks.filter((tk) => tk.id !== t.id) } : m
+                                  )
+                                }))
+                              }
+                              className="text-xs font-bold text-[#888888] hover:text-[#171717] px-2"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+
+                        <div className="flex gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={newTaskInputs[ms.id] || ''}
+                            onChange={(e) => setNewTaskInputs((prev) => ({ ...prev, [ms.id]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const txt = (newTaskInputs[ms.id] || '').trim();
+                                if (!txt) return;
+                                setData((p) => ({
+                                  ...p,
+                                  timeline: p.timeline.map((m) => {
+                                    if (m.id !== ms.id) return m;
+                                    const nextTasks = [...m.tasks, { id: `t-${Date.now()}`, text: txt, done: false }];
+                                    const prog = Math.round((nextTasks.filter((tk) => tk.done).length / nextTasks.length) * 100);
+                                    return { ...m, tasks: nextTasks, progress: prog };
+                                  })
+                                }));
+                                setNewTaskInputs((prev) => ({ ...prev, [ms.id]: '' }));
+                              }
+                            }}
+                            placeholder="輸入新的待辦行動任務..."
+                            className="flex-1 text-xs bg-[#F7F3EF] rounded-full px-4 py-2"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const txt = (newTaskInputs[ms.id] || '').trim();
+                              if (!txt) return;
+                              setData((p) => ({
+                                ...p,
+                                timeline: p.timeline.map((m) => {
+                                  if (m.id !== ms.id) return m;
+                                  const nextTasks = [...m.tasks, { id: `t-${Date.now()}`, text: txt, done: false }];
+                                  const prog = Math.round((nextTasks.filter((tk) => tk.done).length / nextTasks.length) * 100);
+                                  return { ...m, tasks: nextTasks, progress: prog };
+                                })
+                              }));
+                              setNewTaskInputs((prev) => ({ ...prev, [ms.id]: '' }));
+                            }}
+                            className="px-4 py-2 rounded-full bg-[#171717] text-white text-xs font-bold"
+                          >
+                            新增任務
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </main>
+
+            {/* 右側 Gemini 學術研究助手面板 */}
+            {isAiOpen && (
+              <aside className="w-full lg:w-[410px] h-[55vh] lg:h-full bg-[#FFFFFF] rounded-3xl border border-[#EFEAE2] flex flex-col shrink-0 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-[#F7F3EF] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 h-8 rounded-full bg-[#FFE59A] flex items-center justify-center font-bold">✨</span>
+                      <div>
+                        <h3 className="text-sm font-extrabold">Gemini 學術研究助手</h3>
+                        <p className="text-[11px] text-[#757575]">對話篩選文獻 · 一鍵納入閱讀清單</p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F7F3EF] rounded-full">
+                    <button
+                      onClick={() => setChatMode('general')}
+                      className={`py-1.5 rounded-full text-xs font-bold ${chatMode === 'general' ? 'bg-[#171717] text-white' : 'text-[#666666]'}`}
+                    >
+                      💬 一般學術討論
+                    </button>
+                    <button
+                      onClick={() => setChatMode('literature')}
+                      className={`py-1.5 rounded-full text-xs font-bold ${chatMode === 'literature' ? 'bg-[#171717] text-white' : 'text-[#666666]'}`}
+                    >
+                      📚 文獻探索篩選
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-4 space-y-3.5 bg-[#FAF8F5]">
+                  {messages.map((msg) => {
+                    const isUser = msg.role === 'user';
+                    return (
+                      <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                        <div className={`max-w-[92%] rounded-3xl px-4 py-3 ${isUser ? 'bg-[#171717] text-white rounded-br-md text-sm' : 'bg-white border border-[#EFEAE2] rounded-bl-md'}`}>
+                          {isUser ? <p className="whitespace-pre-wrap">{msg.content}</p> : <FormattedMessage content={msg.content} />}
+                        </div>
+
+                        {/* 候選文獻確認卡片 */}
+                        {!isUser && msg.candidates && msg.candidates.length > 0 && (
+                          <div className="w-full max-w-[95%] mt-2 bg-[#FFE59A]/35 border border-[#F0D68A] rounded-3xl p-3 space-y-2">
+                            <div className="text-xs font-extrabold">📚 候選文獻審閱（{msg.candidates.length} 篇）</div>
+                            {msg.candidates.map((cand) => (
+                              <div key={cand.tempId} className="bg-white rounded-2xl p-3 border border-[#EFEAE2] space-y-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FFB5C1]">{cand.priority}</span>
+                                  <span className="text-[11px] font-bold text-[#666666]">{cand.author} ({cand.year})</span>
+                                </div>
+                                <div className="text-xs font-extrabold">{cand.title}</div>
+                                {cand.reason && <p className="text-[11px] text-[#555555] bg-[#F7F3EF] p-2 rounded-xl">{cand.reason}</p>}
+                                <div>
+                                  {cand.decision === 'accepted' ? (
+                                    <span className="inline-block px-3 py-1 rounded-full text-[11px] font-extrabold bg-[#171717] text-white">已納入閱讀清單 ✓</span>
+                                  ) : (
+                                    <button
+                                      onClick={() => handleConfirmCandidate(msg.id, cand)}
+                                      className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-[#171717] text-white hover:opacity-90"
+                                    >
+                                      ✓ 確認納入清單
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {isGenerating && (
+                    <div className="bg-white border border-[#EFEAE2] rounded-3xl px-4 py-2.5 text-xs font-bold inline-block">
+                      Gemini 正在整理文獻與脈絡...
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <form
+                  onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }}
+                  className="p-3 bg-white border-t border-[#F7F3EF] flex items-end gap-2"
+                >
+                  <textarea
+                    rows={2}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendMessage();
+                      }
+                    }}
+                    placeholder="輸入你想討論的問題或文獻方向... (Enter 發送)"
+                    className="flex-1 text-xs sm:text-sm bg-[#F7F3EF] rounded-2xl p-2.5 resize-none focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!chatInput.trim() || isGenerating}
+                    className="px-4 py-2.5 rounded-full bg-[#171717] text-[#FFE59A] text-xs font-extrabold disabled:opacity-40"
+                  >
+                    發送
+                  </button>
+                </form>
+              </aside>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
